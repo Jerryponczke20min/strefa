@@ -2,10 +2,12 @@ name: BosyStrefy
 version: 1.0
 main: pl.bosy.strefy.BosyStrefy
 api-version: '1.21'
+softdepend: [BosyBoard]
 commands:
   strefa:
     description: Strefy zabezpieczone
-    permission: strefy.admin
+  sektor:
+    description: Sektory
 permissions:
   strefy.admin:
     default: op
