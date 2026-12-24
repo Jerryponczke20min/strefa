@@ -35,7 +35,7 @@ public class BosyStrefy extends JavaPlugin implements Listener {
         INTERAKCJA("Drzwi, skrzynie, przyciski", Material.CHEST, true),
         PVP("PvP", Material.IRON_SWORD, false),
         WYBUCHY("Niszczenie przez wybuchy", Material.TNT, false),
-        MOBY("Naturalne pojawianie mobów", Material.ZOMBIE_HEAD, false),
+        MOBY("Pojawianie się mobów", Material.ZOMBIE_HEAD, false),
         WYRZUCANIE("Wyrzucanie itemów", Material.DROPPER, true);
 
         final String title; final Material icon; final boolean def;
@@ -45,6 +45,7 @@ public class BosyStrefy extends JavaPlugin implements Listener {
     static class Region {
         String name, world;
         int x1, y1, z1, x2, y2, z2;
+        int weather = 0, time = 0; // 0 = jak na serwerze
         final EnumMap<Flag, Boolean> flags = new EnumMap<>(Flag.class);
 
         boolean contains(Location l) {
@@ -62,6 +63,11 @@ public class BosyStrefy extends JavaPlugin implements Listener {
         @Override public Inventory getInventory() { return inv; }
     }
 
+    private static final String[] WEATHER = {"Jak na serwerze", "Słońce", "Deszcz"};
+    private static final String[] TIMES = {"Jak na serwerze", "Rano", "Południe", "Zachód słońca", "Noc"};
+    private static final long[] TICKS = {0, 1000, 6000, 12500, 18000};
+    private final Set<UUID> changedSky = new HashSet<>();
+
     private final Map<String, Region> regions = new LinkedHashMap<>();
     private final Map<UUID, Location> pos1 = new HashMap<>(), pos2 = new HashMap<>();
     private final Set<UUID> bypass = new HashSet<>();
@@ -73,6 +79,7 @@ public class BosyStrefy extends JavaPlugin implements Listener {
         wandKey = new NamespacedKey(this, "rozdzka");
         load();
         getServer().getPluginManager().registerEvents(this, this);
+        Bukkit.getScheduler().runTaskTimer(this, () -> Bukkit.getOnlinePlayers().forEach(this::sky), 10, 10);
     }
 
     private void load() {
@@ -86,6 +93,8 @@ public class BosyStrefy extends JavaPlugin implements Listener {
             r.x1 = s.getInt("x1"); r.y1 = s.getInt("y1"); r.z1 = s.getInt("z1");
             r.x2 = s.getInt("x2"); r.y2 = s.getInt("y2"); r.z2 = s.getInt("z2");
             for (Flag f : Flag.values()) r.flags.put(f, s.getBoolean("flagi." + f.name(), f.def));
+            r.weather = Math.floorMod(s.getInt("pogoda"), WEATHER.length);
+            r.time = Math.floorMod(s.getInt("pora"), TIMES.length);
             regions.put(name, r);
         }
     }
@@ -97,6 +106,8 @@ public class BosyStrefy extends JavaPlugin implements Listener {
             getConfig().set(p + "world", r.world);
             getConfig().set(p + "x1", r.x1); getConfig().set(p + "y1", r.y1); getConfig().set(p + "z1", r.z1);
             getConfig().set(p + "x2", r.x2); getConfig().set(p + "y2", r.y2); getConfig().set(p + "z2", r.z2);
+            getConfig().set(p + "pogoda", r.weather);
+            getConfig().set(p + "pora", r.time);
             r.flags.forEach((f, v) -> getConfig().set(p + "flagi." + f.name(), v));
         }
         getConfig().set("eventowki", eventItems);
@@ -136,6 +147,32 @@ public class BosyStrefy extends JavaPlugin implements Listener {
         return i.getType().name() + "|" + name;
     }
     private boolean isEvent(ItemStack i) { return eventItems.contains(itemId(i)); }
+
+    // pogoda i pora widziane tylko przez graczy w strefie
+    private void sky(Player p) {
+        Region r = at(p.getLocation());
+        if (r == null || (r.weather == 0 && r.time == 0)) {
+            if (changedSky.remove(p.getUniqueId())) { p.resetPlayerWeather(); p.resetPlayerTime(); }
+            return;
+        }
+        changedSky.add(p.getUniqueId());
+        if (r.weather == 0) p.resetPlayerWeather();
+        else p.setPlayerWeather(r.weather == 1 ? WeatherType.CLEAR : WeatherType.DOWNFALL);
+        if (r.time == 0) p.resetPlayerTime();
+        else p.setPlayerTime(TICKS[r.time], false);
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent e) { changedSky.remove(e.getPlayer().getUniqueId()); }
+
+    private ItemStack option(Material mat, String title, String value) {
+        ItemStack i = new ItemStack(mat);
+        ItemMeta meta = i.getItemMeta();
+        meta.displayName(text("&b" + title));
+        meta.lore(List.of(text("&7Teraz: &f" + value), text("&7Kliknij, aby zmienić")));
+        i.setItemMeta(meta);
+        return i;
+    }
 
     // ---------- komendy ----------
     @Override
@@ -220,6 +257,8 @@ public class BosyStrefy extends JavaPlugin implements Listener {
             i.setItemMeta(meta);
             m.inv.setItem(f.ordinal(), i);
         }
+        m.inv.setItem(15, option(Material.SUNFLOWER, "Pogoda", WEATHER[m.region.weather]));
+        m.inv.setItem(16, option(Material.CLOCK, "Pora dnia", TIMES[m.region.time]));
     }
 
     @EventHandler
@@ -227,7 +266,14 @@ public class BosyStrefy extends JavaPlugin implements Listener {
         if (!(e.getView().getTopInventory().getHolder() instanceof Menu m)) return;
         e.setCancelled(true);
         int slot = e.getRawSlot();
-        if (slot < 0 || slot >= Flag.values().length || !e.getWhoClicked().hasPermission("strefy.admin")) return;
+        if (!e.getWhoClicked().hasPermission("strefy.admin")) return;
+        if (slot == 15 || slot == 16) {
+            if (slot == 15) m.region.weather = (m.region.weather + 1) % WEATHER.length;
+            else m.region.time = (m.region.time + 1) % TIMES.length;
+            save(); fill(m);
+            return;
+        }
+        if (slot < 0 || slot >= Flag.values().length) return;
         Flag f = Flag.values()[slot];
         m.region.flags.put(f, !m.region.flags.get(f));
         save(); fill(m);
@@ -370,7 +416,10 @@ public class BosyStrefy extends JavaPlugin implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onSpawn(CreatureSpawnEvent e) {
-        if (e.getSpawnReason() == CreatureSpawnEvent.SpawnReason.NATURAL && denied(e.getLocation(), Flag.MOBY))
+        var reason = e.getSpawnReason();
+        if (e.getEntity() instanceof Mob && reason != CreatureSpawnEvent.SpawnReason.CUSTOM
+                && reason != CreatureSpawnEvent.SpawnReason.COMMAND
+                && reason != CreatureSpawnEvent.SpawnReason.SPAWNER_EGG && denied(e.getLocation(), Flag.MOBY))
             e.setCancelled(true);
     }
 
