@@ -530,17 +530,18 @@ public void onFlow(BlockFromToEvent e) {
 Region to = at(e.getToBlock().getLocation());
 if (to != null && to != at(e.getBlock().getLocation()) && !to.flags.get(Flag.WIADRA)) e.setCancelled(true);
 }
-private boolean pistonBlocked(Block piston, List moved, BlockFace dir) {
-Region own = at(piston.getLocation());
-List check = new ArrayList<>(moved);
-for (Block b : moved) check.add(b.getRelative(dir));
-check.add(piston.getRelative(dir));
-for (Block b : check) {
-Region r = at(b.getLocation());
-if (r != null && r != own && !r.flags.get(Flag.STAWIANIE)) return true;
-}
-return false;
-}
+    private boolean pistonBlocked(Block piston, List<Block> moved, BlockFace dir) {
+        Region own = at(piston.getLocation());
+        List<Block> check = new ArrayList<>(moved);
+        for (Block b : moved) check.add(b.getRelative(dir));
+        check.add(piston.getRelative(dir));
+        for (Block b : check) {
+            Region r = at(b.getLocation());
+            if (r != null && r != own && !r.flags.get(Flag.STAWIANIE)) return true;
+        }
+        return false;
+    }
+
 @EventHandler(ignoreCancelled = true)
 public void onExtend(BlockPistonExtendEvent e) {
 if (pistonBlocked(e.getBlock(), e.getBlocks(), e.getDirection())) e.setCancelled(true);
