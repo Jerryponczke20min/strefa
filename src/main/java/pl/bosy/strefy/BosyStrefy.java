@@ -216,7 +216,7 @@ public class BosyStrefy extends JavaPlugin implements Listener {
     }
 
     /** Zamienia polskie litery na zwykle. */
-    private static String plain(String s) {
+private static String plain(String s) {
 String from = "ąćęłńóśźż", to = "acelnoszz";
 for (int i = 0; i < from.length(); i++) s = s.replace(from.charAt(i), to.charAt(i));
 return s;
