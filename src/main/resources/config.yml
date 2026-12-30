@@ -1,0 +1,8 @@
+# Rozmiary = długość boku kwadratu w kratkach
+srodek: {x: 0, z: 0}
+spawn: {x: 0, z: 0}
+swiaty: {glowny: world, nether: world_nether, end: world_the_end}
+rozmiar: {swiat: 5000, spawn: 200, spawn_z: 200, nether: 2000, end: 3000}
+
+# true = nether to 1/8 granicy świata
+nether_auto: true
