@@ -48,9 +48,6 @@ public class BosyStrefy extends JavaPlugin implements Listener {
         String name, world;
         int x1, y1, z1, x2, y2, z2;
         int weather = 0, time = 0; // 0 = jak na serwerze
-        boolean sector, wall;
-        int wallY;
-        List<String> placed = new ArrayList<>(); // bariery postawione przez plugin
         final EnumMap<Flag, Boolean> flags = new EnumMap<>(Flag.class);
 
         boolean contains(Location l) {
@@ -81,11 +78,32 @@ public class BosyStrefy extends JavaPlugin implements Listener {
 
     @Override
     public void onEnable() {
+        saveDefaultConfig();
+        importujStareSektory();
+        sektory = new Sektory(this);
+        sektory.start();
         wandKey = new NamespacedKey(this, "rozdzka");
         load();
         getServer().getPluginManager().registerEvents(this, this);
         Bukkit.getScheduler().runTaskTimer(this, () -> Bukkit.getOnlinePlayers().forEach(this::sky), 10, 10);
-        Bukkit.getScheduler().runTaskTimer(this, () -> Bukkit.getOnlinePlayers().forEach(this::showWalls), 40, 70);
+    }
+
+    private Sektory sektory;
+
+    @Override
+    public void onDisable() {
+        if (sektory != null) sektory.stop();
+    }
+
+    /** Jednorazowo przenosi ustawienia ze starego pluginu BosySektory. */
+    private void importujStareSektory() {
+        File file = new File(getDataFolder().getParentFile(), "BosySektory/config.yml");
+        if (!file.exists() || getConfig().getBoolean("zaimportowano", false)) return;
+        YamlConfiguration stary = YamlConfiguration.loadConfiguration(file);
+        for (String klucz : new String[]{"srodek", "swiaty", "rozmiar", "cel", "spawn", "spawn_nether", "nether_auto"})
+            if (stary.contains(klucz)) getConfig().set(klucz, stary.get(klucz));
+        getConfig().set("zaimportowano", true);
+        saveConfig();
     }
 
     private void load() {
@@ -94,6 +112,8 @@ public class BosyStrefy extends JavaPlugin implements Listener {
         if (all == null) return;
         for (String name : all.getKeys(false)) {
             ConfigurationSection s = all.getConfigurationSection(name);
+            // stare sektory: usuwamy ich bariery i nie wczytujemy
+            if (s.getBoolean("sektor")) { removeBarriers(s); continue; }
             Region r = new Region();
             r.name = name; r.world = s.getString("world");
             r.x1 = s.getInt("x1"); r.y1 = s.getInt("y1"); r.z1 = s.getInt("z1");
@@ -101,11 +121,17 @@ public class BosyStrefy extends JavaPlugin implements Listener {
             for (Flag f : Flag.values()) r.flags.put(f, s.getBoolean("flagi." + f.name(), f.def));
             r.weather = Math.floorMod(s.getInt("pogoda"), WEATHER.length);
             r.time = Math.floorMod(s.getInt("pora"), TIMES.length);
-            r.sector = s.getBoolean("sektor");
-            r.wall = s.getBoolean("sciana");
-            r.wallY = s.getInt("scianaY");
-            r.placed = new ArrayList<>(s.getStringList("bloki"));
             regions.put(name, r);
+        }
+    }
+
+    private void removeBarriers(ConfigurationSection s) {
+        World w = Bukkit.getWorld(s.getString("world", ""));
+        if (w == null) return;
+        for (String pos : s.getStringList("bloki")) {
+            String[] t = pos.split(",");
+            Block b = w.getBlockAt(Integer.parseInt(t[0]), Integer.parseInt(t[1]), Integer.parseInt(t[2]));
+            if (b.getType() == Material.BARRIER) b.setType(Material.AIR, false);
         }
     }
 
@@ -117,10 +143,6 @@ public class BosyStrefy extends JavaPlugin implements Listener {
             getConfig().set(p + "x1", r.x1); getConfig().set(p + "y1", r.y1); getConfig().set(p + "z1", r.z1);
             getConfig().set(p + "x2", r.x2); getConfig().set(p + "y2", r.y2); getConfig().set(p + "z2", r.z2);
             getConfig().set(p + "pogoda", r.weather);
-            getConfig().set(p + "sektor", r.sector);
-            getConfig().set(p + "sciana", r.wall);
-            getConfig().set(p + "scianaY", r.wallY);
-            getConfig().set(p + "bloki", r.placed);
             getConfig().set(p + "pora", r.time);
             r.flags.forEach((f, v) -> getConfig().set(p + "flagi." + f.name(), v));
         }
@@ -216,320 +238,312 @@ public class BosyStrefy extends JavaPlugin implements Listener {
     }
 
     /** Zamienia polskie litery na zwykle. */
-private static String plain(String s) {
-String from = "ąćęłńóśźż", to = "acelnoszz";
-for (int i = 0; i < from.length(); i++) s = s.replace(from.charAt(i), to.charAt(i));
-return s;
-}
-private boolean allowed(Player p) { return p.hasPermission("strefy.admin") || staff(p); }
-// ranga omija strefy od razu, OP bez rangi dopiero po /strefa bypass
-private boolean bypasses(Player p) {
-boolean toggled = bypass.contains(p.getUniqueId());
-return staff(p) != toggled && allowed(p);
-}
-// ---------- komendy ----------
-@Override
-public boolean onCommand(CommandSender s, Command c, String label, String[] a) {
-if (!(s instanceof Player p)) { msg(s, "Tylko dla graczy."); return true; }
-if (!allowed(p)) { msg(p, "&cTylko dla: Właściciel, Współwłaściciel, Administrator, Technik."); return true; }
-String sub = a.length > 0 ? plain(a[0].toLowerCase(Locale.ROOT)) : "";
-if (sub.equals("opcje")) sub = "gui";
-if (sub.equals("omijanie")) sub = "bypass";
-UUID id = p.getUniqueId();
-switch (sub) {
-case "rozdzka" -> {
-ItemStack w = new ItemStack(Material.BLAZE_ROD);
-ItemMeta m = w.getItemMeta();
-m.displayName(text("&dRóżdżka stref"));
-m.getPersistentDataContainer().set(wandKey, org.bukkit.persistence.PersistentDataType.BYTE, (byte) 1);
-w.setItemMeta(m);
-p.getInventory().addItem(w);
-msg(p, "Lewy przycisk myszy: pozycja 1, prawy: pozycja 2.");
-}
-case "pos1" -> setPos(p, pos1, p.getLocation(), 1);
-case "pos2" -> setPos(p, pos2, p.getLocation(), 2);
-case "stworz" -> {
-if (a.length < 2 || !a[1].matches("[A-Za-z0-9_-]+")) { msg(p, "/" + label + " stworz  (bez polskich znaków)"); return true; }
-String name = a[1].toLowerCase(Locale.ROOT);
-if (regions.containsKey(name)) { msg(p, "Ta nazwa jest zajęta."); return true; }
-Location l1 = pos1.get(id), l2 = pos2.get(id);
-if (l1 == null || l2 == null || !l1.getWorld().equals(l2.getWorld())) { msg(p, "Zaznacz obie pozycje w jednym świecie."); return true; }
-boolean sector = c.getName().equalsIgnoreCase("sektor");
-if (sector && (Math.abs(l1.getBlockX() - l2.getBlockX()) >= 300 || Math.abs(l1.getBlockZ() - l2.getBlockZ()) >= 300)) {
-msg(p, "Sektor może mieć najwyżej 300x300."); return true;
-}
-create(p, name, l1, l2, !sector && a.length > 2 && a[2].equalsIgnoreCase("dokladna"), sector);
-}
-case "gui", "usun" -> {
-Region r = a.length > 1 ? regions.get(a[1].toLowerCase(Locale.ROOT)) : at(p.getLocation());
-if (r == null) { msg(p, "Nie ma takiej strefy."); return true; }
-if (sub.equals("gui")) openMenu(p, r);
-else if (a.length < 2) msg(p, "Podaj nazwę: /strefa usun ");
-else { removeWall(r); regions.remove(r.name); save(); msg(p, "Usunięto strefę " + r.name + "."); }
-}
-case "lista" -> msg(p, regions.isEmpty() ? "Brak stref." : String.join(", ", regions.keySet()));
-case "eventowka" -> {
-String item = itemId(p.getInventory().getItemInMainHand());
-if (item.isEmpty()) { msg(p, "Weź eventówkę do ręki."); return true; }
-if (eventItems.remove(item)) msg(p, "Usunięto z eventówek.");
-else { eventItems.add(item); msg(p, "Dodano do eventówek."); }
-save();
-}
-case "bypass" -> {
-if (!bypass.remove(id)) bypass.add(id);
-msg(p, "Omijanie stref: " + (bypasses(p) ? "włączone" : "wyłączone"));
-}
-default -> {
-msg(p, "&dKomendy stref:");
-for (String line : new String[]{
-"/strefa różdżka &7- zaznaczanie rogów", "/strefa pos1, pos2 &7- pozycja, w której stoisz",
-"/strefa stwórz  &7- nowa strefa", "/strefa opcje [nazwa] &7- ustawienia",
-"/strefa usuń ", "/strefa lista", "/strefa eventówka &7- przedmiot z ręki",
-"/strefa omijanie &7- włącz lub wyłącz omijanie blokad",
-"/sektor stwórz  &7- nowy sektor ze ścianą barier"})
-p.sendMessage(text("&d" + line));
-}
-}
-return true;
-}
-private void setPos(Player p, Map<UUID, Location> map, Location l, int nr) {
-map.put(p.getUniqueId(), l);
-msg(p, "Pozycja " + nr + ": " + l.getBlockX() + " " + l.getBlockY() + " " + l.getBlockZ());
-}
-private void create(Player p, String name, Location l1, Location l2, boolean exact, boolean sector) {
-Region r = new Region();
-r.name = name; r.world = l1.getWorld().getName();
-r.x1 = Math.min(l1.getBlockX(), l2.getBlockX()); r.x2 = Math.max(l1.getBlockX(), l2.getBlockX());
-r.z1 = Math.min(l1.getBlockZ(), l2.getBlockZ()); r.z2 = Math.max(l1.getBlockZ(), l2.getBlockZ());
-r.y1 = exact ? Math.min(l1.getBlockY(), l2.getBlockY()) : l1.getWorld().getMinHeight();
-r.y2 = exact ? Math.max(l1.getBlockY(), l2.getBlockY()) : l1.getWorld().getMaxHeight();
-for (Flag f : Flag.values()) r.flags.put(f, f.def);
-r.sector = sector;
-r.wallY = Math.min(l1.getBlockY(), l2.getBlockY());
-if (sector) { r.wall = true; buildWall(r); }
-regions.put(name, r); save(); openMenu(p, r);
-}
-// ---------- sciana z barier ----------
-private void buildWall(Region r) {
-World w = Bukkit.getWorld(r.world);
-if (w == null) return;
-for (int x = r.x1; x <= r.x2; x++)
-for (int z = r.z1; z <= r.z2; z++) {
-if (x != r.x1 && x != r.x2 && z != r.z1 && z != r.z2) { z = r.z2 - 1; continue; }
-for (int y = r.wallY - 3; y <= r.wallY + 15; y++) {
-if (y < w.getMinHeight() || y >= w.getMaxHeight()) continue;
-Block b = w.getBlockAt(x, y, z);
-if (b.isReplaceable() && !b.isLiquid()) {
-b.setType(Material.BARRIER, false);
-r.placed.add(x + "," + y + "," + z);
-}
-}
-}
-}
-private void removeWall(Region r) {
-World w = Bukkit.getWorld(r.world);
-if (w == null) return;
-for (String pos : r.placed) {
-String[] t = pos.split(",");
-Block b = w.getBlockAt(Integer.parseInt(t[0]), Integer.parseInt(t[1]), Integer.parseInt(t[2]));
-if (b.getType() == Material.BARRIER) b.setType(Material.AIR, false);
-}
-r.placed.clear();
-}
-// czerwone znaczniki barier widoczne w poblizu gracza
-private void showWalls(Player p) {
-Location l = p.getLocation();
-for (Region r : regions.values()) {
-if (!r.wall || !r.world.equals(p.getWorld().getName())) continue;
-for (int x = Math.max(r.x1, l.getBlockX() - 6); x <= Math.min(r.x2, l.getBlockX() + 6); x++)
-for (int z = Math.max(r.z1, l.getBlockZ() - 6); z <= Math.min(r.z2, l.getBlockZ() + 6); z++) {
-if (x != r.x1 && x != r.x2 && z != r.z1 && z != r.z2) continue;
-for (int y = l.getBlockY() - 1; y <= l.getBlockY() + 3; y++) {
-Block b = p.getWorld().getBlockAt(x, y, z);
-if (b.getType() == Material.BARRIER)
-p.spawnParticle(Particle.BLOCK_MARKER, b.getLocation().add(0.5, 0.5, 0.5), 1,
-Material.BARRIER.createBlockData());
-}
-}
-}
-}
-// ---------- GUI ----------
-private void openMenu(Player p, Region r) {
-Menu m = new Menu(r);
-m.inv = Bukkit.createInventory(m, 18, text("&8Strefa: " + r.name));
-fill(m);
-p.openInventory(m.inv);
-}
-private void fill(Menu m) {
-for (Flag f : Flag.values()) {
-boolean on = m.region.flags.get(f);
-ItemStack i = new ItemStack(f.icon);
-ItemMeta meta = i.getItemMeta();
-meta.displayName(text((on ? "&a" : "&c") + f.title));
-meta.lore(List.of(text(on ? "&aWŁĄCZONE (dozwolone)" : "&cWYŁĄCZONE (zablokowane)"), text("&7Kliknij, aby zmienić")));
-meta.setEnchantmentGlintOverride(on);
-meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
-i.setItemMeta(meta);
-m.inv.setItem(f.ordinal(), i);
-}
-m.inv.setItem(15, option(Material.SUNFLOWER, "Pogoda", WEATHER[m.region.weather]));
-m.inv.setItem(16, option(Material.CLOCK, "Pora dnia", TIMES[m.region.time]));
-if (m.region.sector)
-m.inv.setItem(17, option(Material.BARRIER, "Ściana z barier", m.region.wall ? "włączona" : "wyłączona"));
-}
-@EventHandler
-public void onClick(InventoryClickEvent e) {
-if (!(e.getView().getTopInventory().getHolder() instanceof Menu m)) return;
-e.setCancelled(true);
-int slot = e.getRawSlot();
-if (!(e.getWhoClicked() instanceof Player w && allowed(w))) return;
-if (slot == 17 && m.region.sector) {
-m.region.wall = !m.region.wall;
-if (m.region.wall) buildWall(m.region); else removeWall(m.region);
-save(); fill(m);
-return;
-}
-if (slot == 15 || slot == 16) {
-if (slot == 15) m.region.weather = (m.region.weather + 1) % WEATHER.length;
-else m.region.time = (m.region.time + 1) % TIMES.length;
-save(); fill(m);
-return;
-}
-if (slot < 0 || slot >= Flag.values().length) return;
-Flag f = Flag.values()[slot];
-m.region.flags.put(f, !m.region.flags.get(f));
-save(); fill(m);
-}
-@EventHandler
-public void onDrag(InventoryDragEvent e) {
-if (e.getView().getTopInventory().getHolder() instanceof Menu) e.setCancelled(true);
-}
-// ---------- zabezpieczenia ----------
-@EventHandler(priority = EventPriority.LOWEST)
-public void onInteract(PlayerInteractEvent e) {
-Player p = e.getPlayer();
-ItemStack item = e.getItem();
-Block b = e.getClickedBlock();
-if (item != null && item.hasItemMeta() && allowed(p)
-&& item.getItemMeta().getPersistentDataContainer().has(wandKey)) {
-e.setCancelled(true);
-if (b == null || e.getHand() != EquipmentSlot.HAND) return;
-if (e.getAction() == Action.LEFT_CLICK_BLOCK) setPos(p, pos1, b.getLocation(), 1);
-else setPos(p, pos2, b.getLocation(), 2);
-return;
-}
-if (e.getAction() == Action.PHYSICAL) {
-if (b != null && b.getType() == Material.FARMLAND && blocked(p, b.getLocation(), Flag.NISZCZENIE)) e.setCancelled(true);
-return;
-}
-Location l = b != null ? b.getLocation() : p.getLocation();
-if (item != null && isEvent(item) && (blocked(p, l, Flag.EVENTOWKI) || blocked(p, p.getLocation(), Flag.EVENTOWKI))) {
-e.setCancelled(true); return;
-}
-if (item != null && item.getType() == Material.ENDER_PEARL && e.getAction().isRightClick()
-&& blocked(p, p.getLocation(), Flag.PERLY)) { e.setCancelled(true); return; }
-if (b != null && e.getAction() == Action.RIGHT_CLICK_BLOCK && usable(b) && blocked(p, l, Flag.INTERAKCJA))
-e.setUseInteractedBlock(Event.Result.DENY);
-}
-private boolean usable(Block b) {
-Material m = b.getType();
-return b.getState() instanceof InventoryHolder || Tag.DOORS.isTagged(m) || Tag.TRAPDOORS.isTagged(m)
-|| Tag.FENCE_GATES.isTagged(m) || Tag.BUTTONS.isTagged(m) || Tag.ANVIL.isTagged(m)
-|| m == Material.LEVER || m == Material.ENDER_CHEST;
-}
-@EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-public void onBreak(BlockBreakEvent e) {
-if (blocked(e.getPlayer(), e.getBlock().getLocation(), Flag.NISZCZENIE)) e.setCancelled(true);
-}
-@EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-public void onPlace(BlockPlaceEvent e) {
-Flag f = e.getBlockPlaced().getType() == Material.COBWEB ? Flag.COBWEBY : Flag.STAWIANIE;
-if (isEvent(e.getItemInHand()) && blocked(e.getPlayer(), e.getBlock().getLocation(), Flag.EVENTOWKI)) e.setCancelled(true);
-else if (blocked(e.getPlayer(), e.getBlock().getLocation(), f)) e.setCancelled(true);
-}
-@EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-public void onEmpty(PlayerBucketEmptyEvent e) {
-if (blocked(e.getPlayer(), e.getBlock().getLocation(), Flag.WIADRA)) e.setCancelled(true);
-}
-@EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-public void onFill(PlayerBucketFillEvent e) {
-if (blocked(e.getPlayer(), e.getBlock().getLocation(), Flag.WIADRA)) e.setCancelled(true);
-}
-@EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-public void onConsume(PlayerItemConsumeEvent e) {
-if (isEvent(e.getItem()) && blocked(e.getPlayer(), e.getPlayer().getLocation(), Flag.EVENTOWKI)) e.setCancelled(true);
-}
-@EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-public void onPortal(PlayerPortalEvent e) {
-if (blocked(e.getPlayer(), e.getFrom(), Flag.PORTALE)) e.setCancelled(true);
-}
-@EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-public void onPearl(PlayerTeleportEvent e) {
-if (e.getCause() == PlayerTeleportEvent.TeleportCause.ENDER_PEARL
-&& blocked(e.getPlayer(), e.getTo(), Flag.PERLY)) e.setCancelled(true);
-}
-@EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-public void onDrop(PlayerDropItemEvent e) {
-if (blocked(e.getPlayer(), e.getPlayer().getLocation(), Flag.WYRZUCANIE)) e.setCancelled(true);
-}
-private Player attacker(Entity damager) {
-if (damager instanceof Player p) return p;
-if (damager instanceof Projectile pr && pr.getShooter() instanceof Player p) return p;
-return null;
-}
-@EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-public void onHit(EntityDamageByEntityEvent e) {
-Player p = attacker(e.getDamager());
-Entity v = e.getEntity();
-if (v instanceof ItemFrame || v instanceof ArmorStand) {
-if (blocked(p, v.getLocation(), Flag.NISZCZENIE)) e.setCancelled(true);
-return;
-}
-if (p == null) return;
-if (e.getDamager() == p && isEvent(p.getInventory().getItemInMainHand())
-&& blocked(p, v.getLocation(), Flag.EVENTOWKI)) e.setCancelled(true);
-else if (v instanceof Player && v != p
-&& (blocked(p, v.getLocation(), Flag.PVP) || blocked(p, p.getLocation(), Flag.PVP))) e.setCancelled(true);
-}
-@EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-public void onHangingBreak(HangingBreakByEntityEvent e) {
-if (blocked(attacker(e.getRemover()), e.getEntity().getLocation(), Flag.NISZCZENIE)) e.setCancelled(true);
-}
-@EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-public void onHangingPlace(HangingPlaceEvent e) {
-if (blocked(e.getPlayer(), e.getEntity().getLocation(), Flag.STAWIANIE)) e.setCancelled(true);
-}
-@EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-public void onFrame(PlayerInteractEntityEvent e) {
-if (e.getRightClicked() instanceof ItemFrame f && blocked(e.getPlayer(), f.getLocation(), Flag.INTERAKCJA))
-e.setCancelled(true);
-}
-@EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-public void onStand(PlayerArmorStandManipulateEvent e) {
-if (blocked(e.getPlayer(), e.getRightClicked().getLocation(), Flag.INTERAKCJA)) e.setCancelled(true);
-}
-@EventHandler
-public void onExplode(EntityExplodeEvent e) {
-e.blockList().removeIf(b -> denied(b.getLocation(), Flag.WYBUCHY));
-}
-@EventHandler
-public void onBlockExplode(BlockExplodeEvent e) {
-e.blockList().removeIf(b -> denied(b.getLocation(), Flag.WYBUCHY));
-}
-@EventHandler(ignoreCancelled = true)
-public void onSpawn(CreatureSpawnEvent e) {
-var reason = e.getSpawnReason();
-if (e.getEntity() instanceof Mob && reason != CreatureSpawnEvent.SpawnReason.CUSTOM
-&& reason != CreatureSpawnEvent.SpawnReason.COMMAND
-&& reason != CreatureSpawnEvent.SpawnReason.SPAWNER_EGG && denied(e.getLocation(), Flag.MOBY))
-e.setCancelled(true);
-}
-// woda/lawa i tloki z zewnatrz nie moga wejsc do strefy
-@EventHandler(ignoreCancelled = true)
-public void onFlow(BlockFromToEvent e) {
-Region to = at(e.getToBlock().getLocation());
-if (to != null && to != at(e.getBlock().getLocation()) && !to.flags.get(Flag.WIADRA)) e.setCancelled(true);
-}
+    private static String plain(String s) {
+        String from = "ąćęłńóśźż", to = "acelnoszz";
+        for (int i = 0; i < from.length(); i++) s = s.replace(from.charAt(i), to.charAt(i));
+        return s;
+    }
+
+    private boolean allowed(Player p) { return p.hasPermission("strefy.admin") || staff(p); }
+
+    // ranga omija strefy od razu, OP bez rangi dopiero po /strefa bypass
+    private boolean bypasses(Player p) {
+        boolean toggled = bypass.contains(p.getUniqueId());
+        return staff(p) != toggled && allowed(p);
+    }
+
+    // ---------- komendy ----------
+    @Override
+    public boolean onCommand(CommandSender s, Command c, String label, String[] a) {
+        if (List.of("granica", "portal", "sektor").contains(c.getName())) return sektory.komenda(s, c, label, a);
+        if (!(s instanceof Player p)) { msg(s, "Tylko dla graczy."); return true; }
+        if (!allowed(p)) { msg(p, "&cTylko dla: Właściciel, Współwłaściciel, Administrator, Technik."); return true; }
+        String sub = a.length > 0 ? plain(a[0].toLowerCase(Locale.ROOT)) : "";
+        if (sub.equals("opcje")) sub = "gui";
+        if (sub.equals("omijanie")) sub = "bypass";
+        UUID id = p.getUniqueId();
+        switch (sub) {
+            case "rozdzka" -> {
+                ItemStack w = new ItemStack(Material.BLAZE_ROD);
+                ItemMeta m = w.getItemMeta();
+                m.displayName(text("&dRóżdżka stref"));
+                m.getPersistentDataContainer().set(wandKey, org.bukkit.persistence.PersistentDataType.BYTE, (byte) 1);
+                w.setItemMeta(m);
+                p.getInventory().addItem(w);
+                msg(p, "Lewy przycisk myszy: pozycja 1, prawy: pozycja 2.");
+            }
+            case "pos1" -> setPos(p, pos1, p.getLocation(), 1);
+            case "pos2" -> setPos(p, pos2, p.getLocation(), 2);
+            case "stworz" -> {
+                if (a.length < 2 || !a[1].matches("[A-Za-z0-9_-]+")) { msg(p, "/" + label + " stworz <nazwa> (bez polskich znaków)"); return true; }
+                String name = a[1].toLowerCase(Locale.ROOT);
+                if (regions.containsKey(name)) { msg(p, "Ta nazwa jest zajęta."); return true; }
+                Location l1 = pos1.get(id), l2 = pos2.get(id);
+                if (l1 == null || l2 == null || !l1.getWorld().equals(l2.getWorld())) { msg(p, "Zaznacz obie pozycje w jednym świecie."); return true; }
+                create(p, name, l1, l2, a.length > 2 && a[2].equalsIgnoreCase("dokladna"));
+            }
+            case "gui", "usun" -> {
+                Region r = a.length > 1 ? regions.get(a[1].toLowerCase(Locale.ROOT)) : at(p.getLocation());
+                if (r == null) { msg(p, "Nie ma takiej strefy."); return true; }
+                if (sub.equals("gui")) openMenu(p, r);
+                else if (a.length < 2) msg(p, "Podaj nazwę: /strefa usun <nazwa>");
+                else { regions.remove(r.name); save(); msg(p, "Usunięto strefę " + r.name + "."); }
+            }
+            case "lista" -> msg(p, regions.isEmpty() ? "Brak stref." : String.join(", ", regions.keySet()));
+            case "eventowka" -> {
+                String item = itemId(p.getInventory().getItemInMainHand());
+                if (item.isEmpty()) { msg(p, "Weź eventówkę do ręki."); return true; }
+                if (eventItems.remove(item)) msg(p, "Usunięto z eventówek.");
+                else { eventItems.add(item); msg(p, "Dodano do eventówek."); }
+                save();
+            }
+            case "bypass" -> {
+                if (!bypass.remove(id)) bypass.add(id);
+                msg(p, "Omijanie stref: " + (bypasses(p) ? "włączone" : "wyłączone"));
+            }
+            default -> {
+                msg(p, "&dKomendy stref:");
+                for (String line : new String[]{
+                        "/strefa różdżka &7- zaznaczanie rogów", "/strefa pos1, pos2 &7- pozycja, w której stoisz",
+                        "/strefa stwórz <nazwa> &7- nowa strefa", "/strefa opcje [nazwa] &7- ustawienia",
+                        "/strefa usuń <nazwa>", "/strefa lista", "/strefa eventówka &7- przedmiot z ręki",
+                        "/strefa omijanie &7- włącz lub wyłącz omijanie blokad"})
+                    p.sendMessage(text("&d" + line));
+            }
+        }
+        return true;
+    }
+
+    private void setPos(Player p, Map<UUID, Location> map, Location l, int nr) {
+        map.put(p.getUniqueId(), l);
+        msg(p, "Pozycja " + nr + ": " + l.getBlockX() + " " + l.getBlockY() + " " + l.getBlockZ());
+    }
+
+    private void create(Player p, String name, Location l1, Location l2, boolean exact) {
+        Region r = new Region();
+        r.name = name; r.world = l1.getWorld().getName();
+        r.x1 = Math.min(l1.getBlockX(), l2.getBlockX()); r.x2 = Math.max(l1.getBlockX(), l2.getBlockX());
+        r.z1 = Math.min(l1.getBlockZ(), l2.getBlockZ()); r.z2 = Math.max(l1.getBlockZ(), l2.getBlockZ());
+        r.y1 = exact ? Math.min(l1.getBlockY(), l2.getBlockY()) : l1.getWorld().getMinHeight();
+        r.y2 = exact ? Math.max(l1.getBlockY(), l2.getBlockY()) : l1.getWorld().getMaxHeight();
+        for (Flag f : Flag.values()) r.flags.put(f, f.def);
+        regions.put(name, r); save(); openMenu(p, r);
+    }
+
+    // ---------- GUI ----------
+    private void openMenu(Player p, Region r) {
+        Menu m = new Menu(r);
+        m.inv = Bukkit.createInventory(m, 18, text("&8Strefa: " + r.name));
+        fill(m);
+        p.openInventory(m.inv);
+    }
+
+    private void fill(Menu m) {
+        for (Flag f : Flag.values()) {
+            boolean on = m.region.flags.get(f);
+            ItemStack i = new ItemStack(f.icon);
+            ItemMeta meta = i.getItemMeta();
+            meta.displayName(text((on ? "&a" : "&c") + f.title));
+            meta.lore(List.of(text(on ? "&aWŁĄCZONE (dozwolone)" : "&cWYŁĄCZONE (zablokowane)"), text("&7Kliknij, aby zmienić")));
+            meta.setEnchantmentGlintOverride(on);
+            meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
+            i.setItemMeta(meta);
+            m.inv.setItem(f.ordinal(), i);
+        }
+        m.inv.setItem(15, option(Material.SUNFLOWER, "Pogoda", WEATHER[m.region.weather]));
+        m.inv.setItem(16, option(Material.CLOCK, "Pora dnia", TIMES[m.region.time]));
+    }
+
+    @EventHandler
+    public void onClick(InventoryClickEvent e) {
+        if (!(e.getView().getTopInventory().getHolder() instanceof Menu m)) return;
+        e.setCancelled(true);
+        int slot = e.getRawSlot();
+        if (!(e.getWhoClicked() instanceof Player w && allowed(w))) return;
+        if (slot == 15 || slot == 16) {
+            if (slot == 15) m.region.weather = (m.region.weather + 1) % WEATHER.length;
+            else m.region.time = (m.region.time + 1) % TIMES.length;
+            save(); fill(m);
+            return;
+        }
+        if (slot < 0 || slot >= Flag.values().length) return;
+        Flag f = Flag.values()[slot];
+        m.region.flags.put(f, !m.region.flags.get(f));
+        save(); fill(m);
+    }
+
+    @EventHandler
+    public void onDrag(InventoryDragEvent e) {
+        InventoryHolder h = e.getView().getTopInventory().getHolder();
+        if (h instanceof Menu) e.setCancelled(true);
+    }
+
+    // ---------- zabezpieczenia ----------
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onInteract(PlayerInteractEvent e) {
+        Player p = e.getPlayer();
+        ItemStack item = e.getItem();
+        Block b = e.getClickedBlock();
+        if (item != null && item.hasItemMeta() && allowed(p)
+                && item.getItemMeta().getPersistentDataContainer().has(wandKey)) {
+            e.setCancelled(true);
+            if (b == null || e.getHand() != EquipmentSlot.HAND) return;
+            if (e.getAction() == Action.LEFT_CLICK_BLOCK) setPos(p, pos1, b.getLocation(), 1);
+            else setPos(p, pos2, b.getLocation(), 2);
+            return;
+        }
+        if (e.getAction() == Action.PHYSICAL) {
+            if (b != null && b.getType() == Material.FARMLAND && blocked(p, b.getLocation(), Flag.NISZCZENIE)) e.setCancelled(true);
+            return;
+        }
+        Location l = b != null ? b.getLocation() : p.getLocation();
+        if (item != null && isEvent(item) && (blocked(p, l, Flag.EVENTOWKI) || blocked(p, p.getLocation(), Flag.EVENTOWKI))) {
+            e.setCancelled(true); return;
+        }
+        if (item != null && item.getType() == Material.ENDER_PEARL && e.getAction().isRightClick()
+                && blocked(p, p.getLocation(), Flag.PERLY)) { e.setCancelled(true); return; }
+        if (b != null && e.getAction() == Action.RIGHT_CLICK_BLOCK && usable(b) && blocked(p, l, Flag.INTERAKCJA))
+            e.setUseInteractedBlock(Event.Result.DENY);
+    }
+
+    private boolean usable(Block b) {
+        Material m = b.getType();
+        return b.getState() instanceof InventoryHolder || Tag.DOORS.isTagged(m) || Tag.TRAPDOORS.isTagged(m)
+                || Tag.FENCE_GATES.isTagged(m) || Tag.BUTTONS.isTagged(m) || Tag.ANVIL.isTagged(m)
+                || m == Material.LEVER || m == Material.ENDER_CHEST;
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onBreak(BlockBreakEvent e) {
+        if (blocked(e.getPlayer(), e.getBlock().getLocation(), Flag.NISZCZENIE)) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onPlace(BlockPlaceEvent e) {
+        Flag f = e.getBlockPlaced().getType() == Material.COBWEB ? Flag.COBWEBY : Flag.STAWIANIE;
+        if (isEvent(e.getItemInHand()) && blocked(e.getPlayer(), e.getBlock().getLocation(), Flag.EVENTOWKI)) e.setCancelled(true);
+        else if (blocked(e.getPlayer(), e.getBlock().getLocation(), f)) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onEmpty(PlayerBucketEmptyEvent e) {
+        if (blocked(e.getPlayer(), e.getBlock().getLocation(), Flag.WIADRA)) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onFill(PlayerBucketFillEvent e) {
+        if (blocked(e.getPlayer(), e.getBlock().getLocation(), Flag.WIADRA)) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onConsume(PlayerItemConsumeEvent e) {
+        if (isEvent(e.getItem()) && blocked(e.getPlayer(), e.getPlayer().getLocation(), Flag.EVENTOWKI)) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onPortal(PlayerPortalEvent e) {
+        if (spawnNetherPortal(e)) return;
+        if (blocked(e.getPlayer(), e.getFrom(), Flag.PORTALE)) e.setCancelled(true);
+    }
+
+    /** Portal netheru w strefie "spawnnether" przenosi do celu /portal powrotnether */
+    private boolean spawnNetherPortal(PlayerPortalEvent e) {
+        Location from = e.getFrom();
+        if (e.getCause() != PlayerTeleportEvent.TeleportCause.NETHER_PORTAL
+                || from.getWorld().getEnvironment() != World.Environment.NETHER) return false;
+        boolean inZone = regions.values().stream().anyMatch(r -> r.contains(from)
+                && r.name.replaceAll("[_-]", "").equals("spawnnether"));
+        if (!inZone) return false;
+        e.setCancelled(true);
+        Player p = e.getPlayer();
+        Location cel = getConfig().getLocation("cel.powrotnether");
+        if (cel == null || cel.getWorld() == null) {
+            p.sendActionBar(text("&cCel portalu nie jest ustawiony (/portal powrotnether)."));
+            return true;
+        }
+        Bukkit.getScheduler().runTask(this, () -> p.teleport(cel));
+        return true;
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onPearl(PlayerTeleportEvent e) {
+        if (e.getCause() == PlayerTeleportEvent.TeleportCause.ENDER_PEARL
+                && blocked(e.getPlayer(), e.getTo(), Flag.PERLY)) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onDrop(PlayerDropItemEvent e) {
+        if (blocked(e.getPlayer(), e.getPlayer().getLocation(), Flag.WYRZUCANIE)) e.setCancelled(true);
+    }
+
+    private Player attacker(Entity damager) {
+        if (damager instanceof Player p) return p;
+        if (damager instanceof Projectile pr && pr.getShooter() instanceof Player p) return p;
+        return null;
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onHit(EntityDamageByEntityEvent e) {
+        Player p = attacker(e.getDamager());
+        Entity v = e.getEntity();
+        if (v instanceof ItemFrame || v instanceof ArmorStand) {
+            if (blocked(p, v.getLocation(), Flag.NISZCZENIE)) e.setCancelled(true);
+            return;
+        }
+        if (p == null) return;
+        if (e.getDamager() == p && isEvent(p.getInventory().getItemInMainHand())
+                && blocked(p, v.getLocation(), Flag.EVENTOWKI)) e.setCancelled(true);
+        else if (v instanceof Player && v != p
+                && (blocked(p, v.getLocation(), Flag.PVP) || blocked(p, p.getLocation(), Flag.PVP))) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onHangingBreak(HangingBreakByEntityEvent e) {
+        if (blocked(attacker(e.getRemover()), e.getEntity().getLocation(), Flag.NISZCZENIE)) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onHangingPlace(HangingPlaceEvent e) {
+        if (blocked(e.getPlayer(), e.getEntity().getLocation(), Flag.STAWIANIE)) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onFrame(PlayerInteractEntityEvent e) {
+        if (e.getRightClicked() instanceof ItemFrame f && blocked(e.getPlayer(), f.getLocation(), Flag.INTERAKCJA))
+            e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onStand(PlayerArmorStandManipulateEvent e) {
+        if (blocked(e.getPlayer(), e.getRightClicked().getLocation(), Flag.INTERAKCJA)) e.setCancelled(true);
+    }
+
+    @EventHandler
+    public void onExplode(EntityExplodeEvent e) {
+        e.blockList().removeIf(b -> denied(b.getLocation(), Flag.WYBUCHY));
+    }
+
+    @EventHandler
+    public void onBlockExplode(BlockExplodeEvent e) {
+        e.blockList().removeIf(b -> denied(b.getLocation(), Flag.WYBUCHY));
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onSpawn(CreatureSpawnEvent e) {
+        var reason = e.getSpawnReason();
+        if (e.getEntity() instanceof Mob && reason != CreatureSpawnEvent.SpawnReason.CUSTOM
+                && reason != CreatureSpawnEvent.SpawnReason.COMMAND
+                && reason != CreatureSpawnEvent.SpawnReason.SPAWNER_EGG && denied(e.getLocation(), Flag.MOBY))
+            e.setCancelled(true);
+    }
+
+    // woda/lawa i tloki z zewnatrz nie moga wejsc do strefy
+    @EventHandler(ignoreCancelled = true)
+    public void onFlow(BlockFromToEvent e) {
+        Region to = at(e.getToBlock().getLocation());
+        if (to != null && to != at(e.getBlock().getLocation()) && !to.flags.get(Flag.WIADRA)) e.setCancelled(true);
+    }
+
     private boolean pistonBlocked(Block piston, List<Block> moved, BlockFace dir) {
         Region own = at(piston.getLocation());
         List<Block> check = new ArrayList<>(moved);
@@ -542,12 +556,13 @@ if (to != null && to != at(e.getBlock().getLocation()) && !to.flags.get(Flag.WIA
         return false;
     }
 
-@EventHandler(ignoreCancelled = true)
-public void onExtend(BlockPistonExtendEvent e) {
-if (pistonBlocked(e.getBlock(), e.getBlocks(), e.getDirection())) e.setCancelled(true);
-}
-@EventHandler(ignoreCancelled = true)
-public void onRetract(BlockPistonRetractEvent e) {
-if (pistonBlocked(e.getBlock(), e.getBlocks(), e.getDirection())) e.setCancelled(true);
-}
+    @EventHandler(ignoreCancelled = true)
+    public void onExtend(BlockPistonExtendEvent e) {
+        if (pistonBlocked(e.getBlock(), e.getBlocks(), e.getDirection())) e.setCancelled(true);
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onRetract(BlockPistonRetractEvent e) {
+        if (pistonBlocked(e.getBlock(), e.getBlocks(), e.getDirection())) e.setCancelled(true);
+    }
 }

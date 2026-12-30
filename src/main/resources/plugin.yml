@@ -1,10 +1,15 @@
-name: BosySektory
+name: BosyStrefy
 version: 1.0
-main: pl.bosy.sektory.Main
+main: pl.bosy.strefy.BosyStrefy
 api-version: '1.21'
+softdepend: [BosyBoard]
 commands:
   granica: {description: Ustawia granice, usage: "/granica <swiat|spawn|nether|end> <rozmiar>", permission: bosysektory.admin}
   portal: {description: Cel portalu, usage: "/portal <end|nether|powrot|powrotnether>", permission: bosysektory.admin}
   sektor: {description: Pokazuje sektor, usage: "/sektor [spawn <szerokoscX> <dlugoscZ>]"}
+  strefa:
+    description: Strefy zabezpieczone
 permissions:
   bosysektory.admin: {default: op}
+  strefy.admin:
+    default: op

@@ -6,3 +6,6 @@ rozmiar: {swiat: 5000, spawn: 200, spawn_z: 200, nether: 2000, end: 3000}
 
 # true = nether to 1/8 granicy świata
 nether_auto: true
+
+# obszar Spawn Nether: portale w nim wracają na zwykły spawn
+spawn_nether: {x1: -77, z1: 1, x2: 12, z2: 83}
