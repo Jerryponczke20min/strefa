@@ -34,6 +34,7 @@ public class Main extends JavaPlugin implements Listener {
         // po załadowaniu wszystkich światów
         getServer().getScheduler().runTask(this, this::ustawGranice);
         getServer().getScheduler().runTaskTimer(this, this::odswiezPaski, 20L, 5L);
+        getServer().getScheduler().runTaskTimer(this, this::rysujSciany, 20L, 5L);
     }
 
     @Override
@@ -131,6 +132,37 @@ public class Main extends JavaPlugin implements Listener {
         }
     }
 
+    // ---------- widoczna ściana na granicy sektora ----------
+    private void rysujSciany() {
+        Particle.DustOptions kolor = new Particle.DustOptions(Color.fromRGB(170, 0, 255), 1.6f);
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            Location l = p.getLocation();
+            if (!l.getWorld().equals(swiat("glowny"))) continue;
+            for (int i = 0; i < SEKTORY; i++) {
+                if (Math.abs(odLinii(l, i)) > PASEK_OD) continue;
+                double[] k = linia(i);
+                for (int strona = -1; strona <= 1; strona += 2) {
+                    sciana(p, true, k[0] + strona * k[2], k[1] - k[3], k[1] + k[3], kolor);
+                    sciana(p, false, k[1] + strona * k[3], k[0] - k[2], k[0] + k[2], kolor);
+                }
+            }
+        }
+    }
+
+    /** Jeden bok kwadratu: rysuje tylko kawałek blisko gracza */
+    private void sciana(Player p, boolean stalyX, double staly, double od, double dO, Particle.DustOptions kolor) {
+        Location l = p.getLocation();
+        double prostopadle = stalyX ? l.getX() : l.getZ();
+        double wzdluz = stalyX ? l.getZ() : l.getX();
+        if (Math.abs(prostopadle - staly) > PASEK_OD) return;
+        double start = Math.max(od, Math.floor(wzdluz) - 20), koniec = Math.min(dO, wzdluz + 20);
+        for (double t = start; t <= koniec; t += 1.5) {
+            for (double y = l.getY() - 3; y <= l.getY() + 7; y += 1.5) {
+                p.spawnParticle(Particle.DUST, stalyX ? staly : t, y, stalyX ? t : staly, 1, 0, 0, 0, 0, kolor);
+            }
+        }
+    }
+
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
         BossBar pasek = paski.remove(e.getPlayer().getUniqueId());
@@ -173,7 +205,7 @@ public class Main extends JavaPlugin implements Listener {
 
         Location finalny = dokad;
         getServer().getScheduler().runTask(this, () -> {
-            if (!p.isOnline() || wWalce(p) || sektor(p.getLocation()) == sektor(finalny)) return;
+            if (!p.isOnline() || wWalce(p)) return;
             p.leaveVehicle();
             p.setFallDistance(0);
             p.teleport(finalny);
