@@ -34,13 +34,15 @@ public class Main extends JavaPlugin implements Listener {
         // po załadowaniu wszystkich światów
         getServer().getScheduler().runTask(this, this::ustawGranice);
         getServer().getScheduler().runTaskTimer(this, this::odswiezPaski, 20L, 5L);
-        getServer().getScheduler().runTaskTimer(this, this::rysujSciany, 20L, 5L);
+        getServer().getScheduler().runTaskTimer(this, this::pokazSciany, 20L, 2L);
     }
 
     @Override
     public void onDisable() {
         paski.values().forEach(BossBar::removeAll);
         paski.clear();
+        Bukkit.getOnlinePlayers().forEach(p -> p.setWorldBorder(null));
+        sciany.clear();
     }
 
     private World swiat(String klucz) {
@@ -132,33 +134,54 @@ public class Main extends JavaPlugin implements Listener {
         }
     }
 
-    // ---------- widoczna ściana na granicy sektora ----------
-    private void rysujSciany() {
-        Particle.DustOptions kolor = new Particle.DustOptions(Color.fromRGB(170, 0, 255), 1.6f);
+    // ---------- ściana jak border świata ----------
+    private static final double BOK = 10000; // duży kwadrat, gracz widzi tylko jeden jego bok
+    private final Map<UUID, WorldBorder> sciany = new HashMap<>();
+
+    private void pokazSciany() {
         for (Player p : Bukkit.getOnlinePlayers()) {
             Location l = p.getLocation();
-            if (!l.getWorld().equals(swiat("glowny"))) continue;
-            for (int i = 0; i < SEKTORY; i++) {
-                if (Math.abs(odLinii(l, i)) > PASEK_OD) continue;
-                double[] k = linia(i);
-                for (int strona = -1; strona <= 1; strona += 2) {
-                    sciana(p, true, k[0] + strona * k[2], k[1] - k[3], k[1] + k[3], kolor);
-                    sciana(p, false, k[1] + strona * k[3], k[0] - k[2], k[0] + k[2], kolor);
+            int linia = -1;
+            double min = PASEK_OD + 1;
+            if (l.getWorld().equals(swiat("glowny"))) {
+                for (int i = 0; i < SEKTORY; i++) {
+                    double d = Math.abs(odLinii(l, i));
+                    if (d <= min) { min = d; linia = i; }
                 }
             }
-        }
-    }
+            if (linia < 0) {
+                if (sciany.remove(p.getUniqueId()) != null) p.setWorldBorder(null);
+                continue;
+            }
 
-    /** Jeden bok kwadratu: rysuje tylko kawałek blisko gracza */
-    private void sciana(Player p, boolean stalyX, double staly, double od, double dO, Particle.DustOptions kolor) {
-        Location l = p.getLocation();
-        double prostopadle = stalyX ? l.getX() : l.getZ();
-        double wzdluz = stalyX ? l.getZ() : l.getX();
-        if (Math.abs(prostopadle - staly) > PASEK_OD) return;
-        double start = Math.max(od, Math.floor(wzdluz) - 20), koniec = Math.min(dO, wzdluz + 20);
-        for (double t = start; t <= koniec; t += 1.5) {
-            for (double y = l.getY() - 3; y <= l.getY() + 7; y += 1.5) {
-                p.spawnParticle(Particle.DUST, stalyX ? staly : t, y, stalyX ? t : staly, 1, 0, 0, 0, 0, kolor);
+            double[] k = linia(linia);
+            double dx = l.getX() - k[0], dz = l.getZ() - k[1];
+            boolean bokX = Math.abs(dx) - k[2] >= Math.abs(dz) - k[3];
+            boolean wSrodku = odLinii(l, linia) <= 0;
+            double znak = Math.copySign(1, bokX ? dx : dz);
+            double krawedz = (bokX ? k[0] : k[1]) + znak * (bokX ? k[2] : k[3]);
+            double strona = wSrodku ? -znak : znak; // po której stronie ściany stoi gracz
+
+            double srodek = krawedz + strona * BOK / 2;
+            double wzdluz = Math.round((bokX ? l.getZ() : l.getX()) / 1000) * 1000.0;
+            double nx = bokX ? srodek : wzdluz, nz = bokX ? wzdluz : srodek;
+
+            WorldBorder b = sciany.get(p.getUniqueId());
+            if (b == null || b.getCenter().getX() != nx || b.getCenter().getZ() != nz) {
+                b = Bukkit.createWorldBorder();
+                b.setCenter(nx, nz);
+                b.setSize(BOK);
+                b.setWarningDistance(0);
+                sciany.put(p.getUniqueId(), b);
+                p.setWorldBorder(b);
+            }
+
+            // ściana zatrzymuje gracza, więc dotknięcie jej liczy się jako przejście
+            if (min <= 0.8) {
+                Location za = l.clone();
+                double poDrugiej = krawedz - strona * 0.5;
+                if (bokX) za.setX(poDrugiej); else za.setZ(poDrugiej);
+                przekroczenie(p, l, za);
             }
         }
     }
@@ -167,6 +190,7 @@ public class Main extends JavaPlugin implements Listener {
     public void onQuit(PlayerQuitEvent e) {
         BossBar pasek = paski.remove(e.getPlayer().getUniqueId());
         if (pasek != null) pasek.removeAll();
+        sciany.remove(e.getPlayer().getUniqueId());
     }
 
     private String nazwa(int s) { return s == 0 ? "Spawn" : "Sektor " + s; }
