@@ -530,6 +530,28 @@ class Sektory implements Listener {
                 s.sendMessage("§aGranica netheru dopasowuje się teraz do świata (1/8).");
                 return true;
             }
+            if (args.length == 1 && args[0].equals("srodek")) {
+                if (!(s instanceof Player gracz) || !gracz.getWorld().equals(swiat("glowny"))) {
+                    s.sendMessage("§cStań w głównym świecie i wpisz komendę.");
+                    return true;
+                }
+                double staryX = cx(), staryZ = cz();
+                getConfig().set("srodek.x", (double) gracz.getLocation().getBlockX());
+                getConfig().set("srodek.z", (double) gracz.getLocation().getBlockZ());
+                if (!pasuje(getConfig().getInt("rozmiar.swiat"), (int) (polowaZ() * 2),
+                        getConfig().getInt("rozmiar.spawn"), getConfig().getInt("rozmiar.spawn_z"),
+                        getConfig().getDouble("spawn.x"), getConfig().getDouble("spawn.z"),
+                        "swiat", getConfig().getInt("rozmiar.swiat"))) {
+                    getConfig().set("srodek.x", staryX);
+                    getConfig().set("srodek.z", staryZ);
+                    s.sendMessage("§cSektory się tu nie mieszczą. Wpisz /sektor wylacz albo ustaw środek bliżej spawnu.");
+                    return true;
+                }
+                saveConfig();
+                ustawGranice();
+                s.sendMessage("§aŚrodek świata ustawiony tutaj: X " + (int) cx() + ", Z " + (int) cz());
+                return true;
+            }
             if (args.length == 3 && args[0].equals("swiat")) {
                 int szerX, dlZ;
                 try { szerX = Integer.parseInt(args[1]); dlZ = Integer.parseInt(args[2]); }
