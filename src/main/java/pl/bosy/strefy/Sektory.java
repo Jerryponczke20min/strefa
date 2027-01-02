@@ -58,10 +58,22 @@ class Sektory implements Listener {
     private double cz() { return getConfig().getDouble("srodek.z"); }
     private double polowa(String klucz) { return getConfig().getDouble("rozmiar." + klucz) / 2; }
 
+    private double polowaZ() {
+        return getConfig().isSet("rozmiar.swiat_z") ? polowa("swiat_z") : polowa("swiat");
+    }
+
+    private boolean prostokat() { return polowaZ() != polowa("swiat"); }
+
+    private boolean pozaBorderem(Location l) {
+        return l.getWorld().equals(swiat("glowny")) && prostokat()
+                && (Math.abs(l.getX() - cx()) > polowa("swiat") || Math.abs(l.getZ() - cz()) > polowaZ());
+    }
+
     private void ustawGranice() {
-        granica(swiat("glowny"), polowa("swiat") * 2);
+        // border gry jest kwadratem, wiec bierzemy dluzszy bok; krotszy pilnuje plugin
+        granica(swiat("glowny"), Math.max(polowa("swiat"), polowaZ()) * 2);
         boolean auto = getConfig().getBoolean("nether_auto");
-        granica(swiat("nether"), auto ? getConfig().getDouble("rozmiar.swiat") / 8 : polowa("nether") * 2);
+        granica(swiat("nether"), auto ? Math.min(polowa("swiat"), polowaZ()) / 4 : polowa("nether") * 2);
         granica(swiat("end"), polowa("end") * 2);
     }
 
@@ -84,7 +96,7 @@ class Sektory implements Listener {
                 lerp(getConfig().getDouble("spawn.x"), cx(), t),
                 lerp(getConfig().getDouble("spawn.z"), cz(), t),
                 lerp(polowa("spawn"), polowa("swiat"), t),
-                lerp(polowa("spawn_z"), polowa("swiat"), t)};
+                lerp(polowa("spawn_z"), polowaZ(), t)};
     }
 
     /** ujemne = w środku linii, dodatnie = na zewnątrz */
@@ -99,7 +111,10 @@ class Sektory implements Listener {
         return s;
     }
 
+    private boolean aktywne() { return getConfig().getBoolean("sektory_wlaczone", true); }
+
     private boolean przyGranicy(Location l) {
+        if (!aktywne()) return false;
         if (!l.getWorld().equals(swiat("glowny"))) return false;
         for (int i = 0; i < SEKTORY; i++)
             if (Math.abs(odLinii(l, i)) <= STREFA) return true;
@@ -116,7 +131,7 @@ class Sektory implements Listener {
             Location l = p.getLocation();
             int linia = -1;
             double min = PASEK_OD;
-            if (l.getWorld().equals(swiat("glowny"))) {
+            if (aktywne() && l.getWorld().equals(swiat("glowny"))) {
                 for (int i = 0; i < SEKTORY; i++) {
                     double d = Math.abs(odLinii(l, i));
                     if (d <= min) { min = d; linia = i; }
@@ -149,7 +164,8 @@ class Sektory implements Listener {
             int linia = -1;
             double min = PASEK_OD + 1;
             if (l.getWorld().equals(swiat("glowny"))) {
-                for (int i = 0; i < SEKTORY; i++) {
+                for (int i = 0; i <= SEKTORY; i++) {
+                    if (i < SEKTORY ? !aktywne() : !prostokat()) continue;
                     double d = Math.abs(odLinii(l, i));
                     if (d <= min) { min = d; linia = i; }
                 }
@@ -182,7 +198,7 @@ class Sektory implements Listener {
             }
 
             // ściana zatrzymuje gracza, więc dotknięcie jej liczy się jako przejście
-            if (min <= 0.8) {
+            if (min <= 0.8 && linia < SEKTORY) {
                 Location za = l.clone();
                 double poDrugiej = krawedz - strona * 0.5;
                 if (bokX) za.setX(poDrugiej); else za.setZ(poDrugiej);
@@ -201,6 +217,7 @@ class Sektory implements Listener {
     private String nazwa(int s) { return s == 0 ? "Spawn" : "Sektor " + s; }
 
     private void przekroczenie(Player p, Location z, Location na) {
+        if (!aktywne()) return;
         if (!na.getWorld().equals(swiat("glowny")) || !z.getWorld().equals(na.getWorld())) return;
         int a = sektor(z), b = sektor(na);
         if (a == b) return;
@@ -247,9 +264,13 @@ class Sektory implements Listener {
     public void onMove(PlayerMoveEvent e) {
         if (e instanceof PlayerTeleportEvent) return;
         odbijOdBorderu(e.getPlayer(), e.getTo());
+        if (pozaBorderem(e.getTo()) && !pozaBorderem(e.getFrom())) {
+            e.setTo(e.getFrom().clone());
+            return;
+        }
         if (!e.hasChangedBlock()) return;
         Player p = e.getPlayer();
-        if (wWalce(p) && e.getTo().getWorld().equals(swiat("glowny")) && sektor(e.getFrom()) != sektor(e.getTo())) {
+        if (aktywne() && wWalce(p) && e.getTo().getWorld().equals(swiat("glowny")) && sektor(e.getFrom()) != sektor(e.getTo())) {
             Location z = e.getFrom().clone();
             int a = sektor(z);
             boolean naZewnatrz = sektor(e.getTo()) > a;
@@ -265,7 +286,12 @@ class Sektory implements Listener {
     public void onVehicle(VehicleMoveEvent e) {
         for (Entity pas : e.getVehicle().getPassengers())
             if (pas instanceof Player p) {
-                if (wWalce(p) && sektor(e.getFrom()) != sektor(e.getTo())) {
+                if (pozaBorderem(e.getTo()) && !pozaBorderem(e.getFrom())) {
+                    Location z = e.getFrom().clone();
+                    getServer().getScheduler().runTask(plugin, () -> { p.leaveVehicle(); p.teleport(z); });
+                    continue;
+                }
+                if (aktywne() && wWalce(p) && sektor(e.getFrom()) != sektor(e.getTo())) {
                     Location z = e.getFrom().clone();
                     getServer().getScheduler().runTask(plugin, () -> { p.leaveVehicle(); p.teleport(z); });
                 } else przekroczenie(p, e.getFrom(), e.getTo());
@@ -292,7 +318,7 @@ class Sektory implements Listener {
                             || GROZNE.contains(glowa.getType())) continue;
                     if (!nogi.isPassable() || !glowa.isPassable()) continue;
                     Location l = new Location(w, x + ox + 0.5, pod.getY() + 1, z + oz + 0.5, na.getYaw(), na.getPitch());
-                    if (sektor(l) == docelowy && w.getWorldBorder().isInside(l)) return l;
+                    if (sektor(l) == docelowy && !pozaBorderem(l) && w.getWorldBorder().isInside(l)) return l;
                 }
             }
         }
@@ -323,12 +349,16 @@ class Sektory implements Listener {
     /** W walce nie da się też przeskoczyć linii perłą, owocem ani komendą */
     @EventHandler(ignoreCancelled = true)
     public void onTeleport(PlayerTeleportEvent e) {
+        if (pozaBorderem(e.getTo()) && !e.getPlayer().hasPermission("bosysektory.admin")) {
+            e.setCancelled(true);
+            return;
+        }
         var powod = e.getCause();
         if (powod == PlayerTeleportEvent.TeleportCause.PLUGIN || powod == PlayerTeleportEvent.TeleportCause.UNKNOWN
                 || powod == PlayerTeleportEvent.TeleportCause.END_PORTAL
                 || powod == PlayerTeleportEvent.TeleportCause.NETHER_PORTAL) return;
         Player p = e.getPlayer();
-        if (!wWalce(p) || !e.getFrom().getWorld().equals(swiat("glowny"))) return;
+        if (!aktywne() || !wWalce(p) || !e.getFrom().getWorld().equals(swiat("glowny"))) return;
         if (!e.getTo().getWorld().equals(e.getFrom().getWorld()) || sektor(e.getFrom()) != sektor(e.getTo())) {
             e.setCancelled(true);
             wiadomosc(p, "§cJesteś w walce, nie możesz zmienić sektora!");
@@ -348,17 +378,23 @@ class Sektory implements Listener {
     private void odbijOdBorderu(Player p, Location l) {
         WorldBorder b = l.getWorld().getWorldBorder();
         double dx = l.getX() - b.getCenter().getX(), dz = l.getZ() - b.getCenter().getZ();
-        double kraw = b.getSize() / 2 - 1.5;
-        if (Math.abs(dx) < kraw && Math.abs(dz) < kraw) return;
+        double krawX = b.getSize() / 2 - 1.5, krawZ = krawX;
+        if (l.getWorld().equals(swiat("glowny"))) {
+            krawX = polowa("swiat") - 1.5;
+            krawZ = polowaZ() - 1.5;
+        }
+        if (Math.abs(dx) < krawX && Math.abs(dz) < krawZ) return;
         Vector v = new Vector(0, 0.2, 0);
-        if (Math.abs(dx) >= kraw) v.setX(-Math.copySign(0.6, dx));
-        if (Math.abs(dz) >= kraw) v.setZ(-Math.copySign(0.6, dz));
+        if (Math.abs(dx) >= krawX) v.setX(-Math.copySign(0.6, dx));
+        if (Math.abs(dz) >= krawZ) v.setZ(-Math.copySign(0.6, dz));
         getServer().getScheduler().runTask(plugin, () -> p.setVelocity(v));
     }
 
     // ---------- zakaz niszczenia i budowania przy granicy ----------
     private boolean zablokuj(Player p, Location l) {
-        if (p.hasPermission("bosysektory.admin") || !chronione(l)) return false;
+        if (p.hasPermission("bosysektory.admin")) return false;
+        if (pozaBorderem(l)) return true;
+        if (!chronione(l)) return false;
         wiadomosc(p, naSpawnie(l) ? "§cNa spawnie nie można niszczyć ani budować." : "§cNie możesz tego robić przy granicy sektora.");
         return true;
     }
@@ -468,11 +504,12 @@ class Sektory implements Listener {
         p.sendMessage(tekst);
     }
 
-    private boolean pasuje(int swiat, int spawnX, int spawnZ, double x, double z, String co, int rozmiar) {
+    private boolean pasuje(int swiat, int swiatZ, int spawnX, int spawnZ, double x, double z, String co, int rozmiar) {
         if (rozmiar < 32) return false;
+        if (!aktywne()) return true;
         if (!co.equals("swiat") && !co.equals("spawn")) return true;
         double luzX = (swiat - spawnX) / 2.0 - Math.abs(x - cx());
-        double luzZ = (swiat - spawnZ) / 2.0 - Math.abs(z - cz());
+        double luzZ = (swiatZ - spawnZ) / 2.0 - Math.abs(z - cz());
         return spawnX >= 60 && spawnZ >= 60 && Math.min(luzX, luzZ) >= 60 * SEKTORY;
     }
 
@@ -493,6 +530,23 @@ class Sektory implements Listener {
                 s.sendMessage("§aGranica netheru dopasowuje się teraz do świata (1/8).");
                 return true;
             }
+            if (args.length == 3 && args[0].equals("swiat")) {
+                int szerX, dlZ;
+                try { szerX = Integer.parseInt(args[1]); dlZ = Integer.parseInt(args[2]); }
+                catch (NumberFormatException ex) { return false; }
+                if (szerX < 100 || dlZ < 100 || !pasuje(szerX, dlZ, getConfig().getInt("rozmiar.spawn"),
+                        getConfig().getInt("rozmiar.spawn_z"), getConfig().getDouble("spawn.x"),
+                        getConfig().getDouble("spawn.z"), "swiat", szerX)) {
+                    s.sendMessage("§cZły rozmiar: min. 100, a z sektorami min. 300 kratek od spawnu do każdej krawędzi.");
+                    return true;
+                }
+                getConfig().set("rozmiar.swiat", szerX);
+                getConfig().set("rozmiar.swiat_z", dlZ);
+                saveConfig();
+                ustawGranice();
+                s.sendMessage("§aUstawiono świat: " + szerX + "x" + dlZ + " (X x Z)");
+                return true;
+            }
             if (args.length != 2 || !List.of("swiat", "spawn", "nether", "end").contains(args[0])) return false;
             int rozmiar;
             try { rozmiar = Integer.parseInt(args[1]); }
@@ -500,6 +554,7 @@ class Sektory implements Listener {
 
             boolean sw = args[0].equals("swiat"), sp = args[0].equals("spawn");
             if (!pasuje(sw ? rozmiar : getConfig().getInt("rozmiar.swiat"),
+                    sw ? rozmiar : (int) (polowaZ() * 2),
                     sp ? rozmiar : getConfig().getInt("rozmiar.spawn"),
                     sp ? rozmiar : getConfig().getInt("rozmiar.spawn_z"),
                     getConfig().getDouble("spawn.x"), getConfig().getDouble("spawn.z"), args[0], rozmiar)) {
@@ -508,10 +563,26 @@ class Sektory implements Listener {
             }
             if (sp) getConfig().set("rozmiar.spawn_z", rozmiar);
             getConfig().set("rozmiar." + args[0], rozmiar);
+            if (sw) getConfig().set("rozmiar.swiat_z", null); // jedna liczba = kwadrat
             if (args[0].equals("nether")) getConfig().set("nether_auto", false); // ręczny rozmiar
             saveConfig();
             ustawGranice();
             s.sendMessage("§aUstawiono " + args[0] + ": " + rozmiar + "x" + rozmiar);
+            return true;
+        }
+        if (c.getName().equals("sektor") && args.length == 1 && (args[0].equals("wylacz") || args[0].equals("wlacz"))) {
+            if (!s.hasPermission("bosysektory.admin")) { s.sendMessage("§cBrak uprawnień."); return true; }
+            boolean wlacz = args[0].equals("wlacz");
+            getConfig().set("sektory_wlaczone", wlacz);
+            if (wlacz && !pasuje(getConfig().getInt("rozmiar.swiat"), (int) (polowaZ() * 2), getConfig().getInt("rozmiar.spawn"),
+                    getConfig().getInt("rozmiar.spawn_z"), getConfig().getDouble("spawn.x"),
+                    getConfig().getDouble("spawn.z"), "swiat", getConfig().getInt("rozmiar.swiat"))) {
+                getConfig().set("sektory_wlaczone", false);
+                s.sendMessage("§cSektory się nie mieszczą. Powiększ świat albo zmniejsz spawn.");
+                return true;
+            }
+            saveConfig();
+            s.sendMessage(wlacz ? "§aSektory włączone." : "§aSektory wyłączone, granice działają dalej.");
             return true;
         }
         if (!(s instanceof Player p)) return true;
@@ -531,7 +602,7 @@ class Sektory implements Listener {
                 dl = args.length == 3 ? Integer.parseInt(args[2]) : szer;
             } catch (NumberFormatException ex) { return false; }
             double x = p.getLocation().getBlockX(), z = p.getLocation().getBlockZ();
-            if (!pasuje(getConfig().getInt("rozmiar.swiat"), szer, dl, x, z, "spawn", Math.min(szer, dl))) {
+            if (!pasuje(getConfig().getInt("rozmiar.swiat"), (int) (polowaZ() * 2), szer, dl, x, z, "spawn", Math.min(szer, dl))) {
                 p.sendMessage("§cZły rozmiar lub miejsce: spawn min. 60 i min. 300 kratek od granicy świata.");
                 return true;
             }
