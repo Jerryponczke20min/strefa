@@ -57,12 +57,28 @@ public class BosyStrefy extends JavaPlugin implements Listener {
             return cell > 0 && removed.contains((x - x1) / cell + "," + (z - z1) / cell);
         }
 
+        final List<int[]> points = new ArrayList<>(); // rogi wielokata {x, z}
+
+        boolean inShape(int x, int z) {
+            if (points.size() < 3) return true;
+            boolean in = false;
+            for (int i = 0, j = points.size() - 1; i < points.size(); j = i++) {
+                int[] a = points.get(i), b = points.get(j);
+                double dx = b[0] - a[0], dz = b[1] - a[1], len = dx * dx + dz * dz;
+                double t = len == 0 ? 0 : Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / len));
+                if (Math.hypot(a[0] + t * dx - x, a[1] + t * dz - z) <= 0.71) return true; // blok na krawedzi
+                if ((a[1] > z) != (b[1] > z) && x < dx * (z - a[1]) / dz + a[0]) in = !in;
+            }
+            return in;
+        }
+
         boolean contains(Location l) {
             return l.getWorld().getName().equals(world)
                     && l.getBlockX() >= x1 && l.getBlockX() <= x2
                     && l.getBlockY() >= y1 && l.getBlockY() <= y2
                     && l.getBlockZ() >= z1 && l.getBlockZ() <= z2
-                    && !cut(l.getBlockX(), l.getBlockZ());
+                    && !cut(l.getBlockX(), l.getBlockZ())
+                    && inShape(l.getBlockX(), l.getBlockZ());
         }
         long volume() { return (long) (x2 - x1 + 1) * (y2 - y1 + 1) * (z2 - z1 + 1); }
     }
@@ -132,6 +148,10 @@ public class BosyStrefy extends JavaPlugin implements Listener {
             r.time = Math.floorMod(s.getInt("pora"), TIMES.length);
             r.cell = s.getInt("kratka");
             r.removed.addAll(s.getStringList("wyciete"));
+            for (String point : s.getStringList("rogi")) {
+                String[] t = point.split(",");
+                r.points.add(new int[]{Integer.parseInt(t[0]), Integer.parseInt(t[1])});
+            }
             regions.put(name, r);
         }
     }
@@ -157,6 +177,7 @@ public class BosyStrefy extends JavaPlugin implements Listener {
             getConfig().set(p + "pora", r.time);
             getConfig().set(p + "kratka", r.cell);
             getConfig().set(p + "wyciete", new ArrayList<>(r.removed));
+            getConfig().set(p + "rogi", r.points.stream().map(t -> t[0] + "," + t[1]).toList());
             r.flags.forEach((f, v) -> getConfig().set(p + "flagi." + f.name(), v));
         }
         getConfig().set("eventowki", eventItems);
@@ -283,14 +304,7 @@ public class BosyStrefy extends JavaPlugin implements Listener {
                 m.getPersistentDataContainer().set(wandKey, org.bukkit.persistence.PersistentDataType.BYTE, (byte) 1);
                 w.setItemMeta(m);
                 p.getInventory().addItem(w);
-                msg(p, "Kliknij rogi: lewy = 1, prawy = 2. Potem lewy wycina kwadrat, prawy przywraca, kucanie + lewy = od nowa.");
-            }
-            case "kratka" -> {
-                int k = a.length > 1 && a[1].matches("[0-9]{1,2}") ? Integer.parseInt(a[1]) : 0;
-                if (k < 1 || k > 16) { msg(p, "/strefa kratka <1-16>"); return true; }
-                cellSize.put(id, k);
-                makeShape(p);
-                msg(p, "Kwadraty siatki: " + k + "x" + k + ". Wycięcia wyczyszczone.");
+                msg(p, "Prawy na blok = dodaj rog, lewy = cofnij ostatni, kucanie + lewy = od nowa.");
             }
             case "pos1" -> setPos(p, pos1, p.getLocation(), 1);
             case "pos2" -> setPos(p, pos2, p.getLocation(), 2);
@@ -298,19 +312,24 @@ public class BosyStrefy extends JavaPlugin implements Listener {
                 if (a.length < 2 || !a[1].matches("[A-Za-z0-9_-]+")) { msg(p, "/" + label + " stworz <nazwa> (bez polskich znaków)"); return true; }
                 String name = a[1].toLowerCase(Locale.ROOT);
                 if (regions.containsKey(name)) { msg(p, "Ta nazwa jest zajęta."); return true; }
-                Location l1 = pos1.get(id), l2 = pos2.get(id);
-                if (l1 == null || l2 == null || !l1.getWorld().equals(l2.getWorld())) { msg(p, "Zaznacz obie pozycje w jednym świecie."); return true; }
                 if (a.length > 2 && plain(a[2].toLowerCase(Locale.ROOT)).equals("dokladna")) {
-                    create(p, name, l1, l2, true);
+                    if (pos1.get(id) == null || pos2.get(id) == null) { msg(p, "Użyj /strefa pos1 i pos2."); return true; }
+                    create(p, name, pos1.get(id), pos2.get(id), true);
                     return true;
                 }
-                Shape shape = shapes.get(id);
-                if (a.length < 3 || !a[2].matches("[0-9]{1,3}") || (a.length > 3 && !a[3].matches("[0-9]{1,3}"))) {
-                    msg(p, "/strefa stworz <nazwa> <w górę> [w dół], np. /strefa stworz spawn 50 5");
+                List<Location> corners = points.get(id);
+                if (corners != null && !corners.isEmpty()) {
+                    if (corners.size() < 3) { msg(p, "Zaznacz co najmniej 3 rogi."); return true; }
+                    if (a.length < 3 || !a[2].matches("[0-9]{1,3}") || (a.length > 3 && !a[3].matches("[0-9]{1,3}"))) {
+                        msg(p, "/strefa stworz <nazwa> <w gore> [w dol], np. /strefa stworz spawn 50 5");
+                        return true;
+                    }
+                    createShape(p, name, corners, Integer.parseInt(a[2]), a.length > 3 ? Integer.parseInt(a[3]) : 0);
                     return true;
                 }
-                if (shape == null) { msg(p, "Zaznacz obie pozycje."); return true; }
-                createShape(p, name, shape, Integer.parseInt(a[2]), a.length > 3 ? Integer.parseInt(a[3]) : 0);
+                Location l1 = pos1.get(id), l2 = pos2.get(id);
+                if (l1 == null || l2 == null || !l1.getWorld().equals(l2.getWorld())) { msg(p, "Zaznacz rogi różdżką."); return true; }
+                create(p, name, l1, l2, false);
             }
             case "gui", "usun" -> {
                 Region r = a.length > 1 ? regions.get(a[1].toLowerCase(Locale.ROOT)) : at(p.getLocation());
@@ -335,7 +354,7 @@ public class BosyStrefy extends JavaPlugin implements Listener {
                 msg(p, "&dKomendy stref:");
                 for (String line : new String[]{
                         "/strefa różdżka &7- zaznaczanie rogów", "/strefa pos1, pos2 &7- pozycja, w której stoisz",
-                        "/strefa stwórz <nazwa> <góra> [dół] &7- nowa strefa", "/strefa kratka <1-16> &7- wielkość kwadratów siatki", "/strefa opcje [nazwa] &7- ustawienia",
+                        "/strefa stwórz <nazwa> <góra> [dół] &7- nowa strefa", "/strefa opcje [nazwa] &7- ustawienia",
                         "/strefa usuń <nazwa>", "/strefa lista", "/strefa eventówka &7- przedmiot z ręki",
                         "/strefa omijanie &7- włącz lub wyłącz omijanie blokad"})
                     p.sendMessage(text("&d" + line));
@@ -347,49 +366,13 @@ public class BosyStrefy extends JavaPlugin implements Listener {
     private void setPos(Player p, Map<UUID, Location> map, Location l, int nr) {
         map.put(p.getUniqueId(), l);
         msg(p, "Pozycja " + nr + ": " + l.getBlockX() + " " + l.getBlockY() + " " + l.getBlockZ());
-        makeShape(p);
     }
 
-    // ---------- siatka-hologram ----------
-    private static class Shape {
-        World world;
-        int x1, z1, x2, z2, y, cell;
-        final Set<String> removed = new HashSet<>();
-
-        boolean inside(int x, int z) { return x >= x1 && x <= x2 && z >= z1 && z <= z2; }
-        String key(int x, int z) { return (x - x1) / cell + "," + (z - z1) / cell; }
-        boolean active(int x, int z) { return inside(x, z) && !removed.contains(key(x, z)); }
-    }
-
-    private final Map<UUID, Shape> shapes = new HashMap<>();
-    private final Map<UUID, Integer> cellSize = new HashMap<>();
-
-    private void makeShape(Player p) {
-        UUID id = p.getUniqueId();
-        shapes.remove(id);
-        Location a = pos1.get(id), b = pos2.get(id);
-        if (a == null || b == null || !a.getWorld().equals(b.getWorld())) return;
-        Shape sh = new Shape();
-        sh.world = a.getWorld();
-        sh.x1 = Math.min(a.getBlockX(), b.getBlockX()); sh.x2 = Math.max(a.getBlockX(), b.getBlockX());
-        sh.z1 = Math.min(a.getBlockZ(), b.getBlockZ()); sh.z2 = Math.max(a.getBlockZ(), b.getBlockZ());
-        sh.y = Math.min(a.getBlockY(), b.getBlockY());
-        sh.cell = cellSize.getOrDefault(id, 5);
-        if (sh.x2 - sh.x1 >= 500 || sh.z2 - sh.z1 >= 500) { msg(p, "Za duży obszar na siatkę (max 500x500)."); return; }
-        shapes.put(id, sh);
-    }
+    // ---------- zaznaczanie rogów ----------
+    private final Map<UUID, List<Location>> points = new HashMap<>();
 
     private boolean isWand(ItemStack item) {
         return item != null && item.hasItemMeta() && item.getItemMeta().getPersistentDataContainer().has(wandKey);
-    }
-
-    /** Punkt, na ktory patrzy gracz, na wysokosci hologramu. */
-    private Location aimed(Player p) {
-        Location eye = p.getEyeLocation();
-        double dy = eye.getDirection().getY();
-        if (dy > -0.05) return null;
-        double t = (p.getLocation().getY() + 0.2 - eye.getY()) / dy;
-        return t > 80 ? null : eye.add(eye.getDirection().multiply(t));
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
@@ -398,71 +381,56 @@ public class BosyStrefy extends JavaPlugin implements Listener {
         if (e.getAction() == Action.PHYSICAL || !isWand(e.getItem()) || !allowed(p)) return;
         e.setCancelled(true);
         if (e.getHand() != EquipmentSlot.HAND) return;
-        boolean left = e.getAction() == Action.LEFT_CLICK_BLOCK || e.getAction() == Action.LEFT_CLICK_AIR;
-        UUID id = p.getUniqueId();
-        Shape sh = shapes.get(id);
-        if (sh == null) {
-            Block b = e.getClickedBlock();
-            if (b != null) setPos(p, left ? pos1 : pos2, b.getLocation(), left ? 1 : 2);
+        List<Location> list = points.computeIfAbsent(p.getUniqueId(), k -> new ArrayList<>());
+        if (e.getAction() == Action.LEFT_CLICK_BLOCK || e.getAction() == Action.LEFT_CLICK_AIR) {
+            if (p.isSneaking()) list.clear();
+            else if (!list.isEmpty()) list.remove(list.size() - 1);
+            msg(p, "Rogów: " + list.size());
             return;
         }
-        if (left && p.isSneaking()) {
-            pos1.remove(id); pos2.remove(id); shapes.remove(id);
-            msg(p, "Zaznaczenie usunięte.");
-            return;
-        }
-        Location l = e.getClickedBlock() != null ? e.getClickedBlock().getLocation() : aimed(p);
-        if (l == null || !l.getWorld().equals(sh.world) || !sh.inside(l.getBlockX(), l.getBlockZ())) return;
-        String key = sh.key(l.getBlockX(), l.getBlockZ());
-        if (left) sh.removed.add(key); else sh.removed.remove(key);
+        Block b = e.getClickedBlock();
+        if (b == null) return;
+        if (!list.isEmpty() && !list.get(0).getWorld().equals(b.getWorld())) list.clear();
+        list.add(b.getLocation());
+        msg(p, "Róg " + list.size() + ": " + b.getX() + " " + b.getY() + " " + b.getZ());
     }
 
     private void showShapes() {
-        Particle.DustOptions blue = new Particle.DustOptions(Color.AQUA, 1f);
-        Particle.DustOptions yellow = new Particle.DustOptions(Color.YELLOW, 1f);
+        Particle.DustOptions blue = new Particle.DustOptions(Color.AQUA, 1.3f);
         for (Player p : Bukkit.getOnlinePlayers()) {
-            Shape sh = shapes.get(p.getUniqueId());
-            if (sh == null || !p.getWorld().equals(sh.world) || !isWand(p.getInventory().getItemInMainHand())) continue;
-            int k = sh.cell, radius = k >= 3 ? 24 : 12;
-            double y = p.getLocation().getY() + 0.2;
-            Location aim = aimed(p);
-            String target = aim != null && sh.inside(aim.getBlockX(), aim.getBlockZ())
-                    ? sh.key(aim.getBlockX(), aim.getBlockZ()) : "";
-            for (int x = sh.x1; x <= sh.x2; x += k) {
-                for (int z = sh.z1; z <= sh.z2; z += k) {
-                    if (Math.abs(x - p.getLocation().getX()) > radius || Math.abs(z - p.getLocation().getZ()) > radius) continue;
-                    if (!sh.active(x, z)) continue;
-                    var color = sh.key(x, z).equals(target) ? yellow : blue;
-                    double xe = Math.min(x + k, sh.x2 + 1), ze = Math.min(z + k, sh.z2 + 1);
-                    for (double px = x; px <= xe; px += 1) {
-                        dot(p, px, y, z, color);
-                        dot(p, px, y, ze, color);
-                    }
-                    for (double pz = z; pz <= ze; pz += 1) {
-                        dot(p, x, y, pz, color);
-                        dot(p, xe, y, pz, color);
-                    }
+            List<Location> list = points.get(p.getUniqueId());
+            if (list == null || list.isEmpty() || !list.get(0).getWorld().equals(p.getWorld())
+                    || !isWand(p.getInventory().getItemInMainHand())) continue;
+            Location me = p.getLocation();
+            for (int i = 0; i < list.size(); i++) {
+                Location a = list.get(i), b = list.get((i + 1) % list.size());
+                double dx = b.getX() - a.getX(), dz = b.getZ() - a.getZ();
+                int steps = (int) Math.ceil(Math.hypot(dx, dz) * 2);
+                for (int n = 0; n <= steps; n++) {
+                    double t = steps == 0 ? 0 : (double) n / steps;
+                    double x = a.getX() + dx * t + 0.5, z = a.getZ() + dz * t + 0.5;
+                    if (Math.abs(x - me.getX()) > 40 || Math.abs(z - me.getZ()) > 40) continue;
+                    p.spawnParticle(Particle.DUST, x, me.getY() + 0.2, z, 1, 0, 0, 0, 0, blue);
                 }
             }
         }
     }
 
-    private void dot(Player p, double x, double y, double z, Particle.DustOptions color) {
-        p.spawnParticle(Particle.DUST, x, y, z, 1, 0, 0, 0, 0, color);
-    }
-
-    private void createShape(Player p, String name, Shape sh, int up, int down) {
+    private void createShape(Player p, String name, List<Location> corners, int up, int down) {
+        World w = corners.get(0).getWorld();
         Region r = new Region();
-        r.name = name; r.world = sh.world.getName();
-        r.x1 = sh.x1; r.x2 = sh.x2; r.z1 = sh.z1; r.z2 = sh.z2;
-        r.y1 = Math.max(sh.world.getMinHeight(), sh.y - down);
-        r.y2 = Math.min(sh.world.getMaxHeight(), sh.y + up);
-        r.cell = sh.cell;
-        r.removed.addAll(sh.removed);
+        r.name = name; r.world = w.getName();
+        r.x1 = corners.stream().mapToInt(Location::getBlockX).min().getAsInt();
+        r.x2 = corners.stream().mapToInt(Location::getBlockX).max().getAsInt();
+        r.z1 = corners.stream().mapToInt(Location::getBlockZ).min().getAsInt();
+        r.z2 = corners.stream().mapToInt(Location::getBlockZ).max().getAsInt();
+        int base = corners.stream().mapToInt(Location::getBlockY).min().getAsInt();
+        r.y1 = Math.max(w.getMinHeight(), base - down);
+        r.y2 = Math.min(w.getMaxHeight(), base + up);
+        for (Location c : corners) r.points.add(new int[]{c.getBlockX(), c.getBlockZ()});
         for (Flag f : Flag.values()) r.flags.put(f, f.def);
         regions.put(name, r); save();
-        UUID id = p.getUniqueId();
-        pos1.remove(id); pos2.remove(id); shapes.remove(id);
+        points.remove(p.getUniqueId());
         msg(p, "Strefa " + name + " od Y " + r.y1 + " do Y " + r.y2 + ".");
         openMenu(p, r);
     }
